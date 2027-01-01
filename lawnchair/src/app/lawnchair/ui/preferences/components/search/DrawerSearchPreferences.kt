@@ -2,6 +2,8 @@ package app.lawnchair.ui.preferences.components.search
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -21,14 +23,18 @@ import app.lawnchair.ui.preferences.components.controls.ListPreference
 import app.lawnchair.ui.preferences.components.controls.ListPreferenceEntry
 import app.lawnchair.ui.preferences.components.controls.MainSwitchPreference
 import app.lawnchair.ui.preferences.components.controls.SwitchPreference
-import app.lawnchair.ui.preferences.components.layout.ExpandAndShrink
+import app.lawnchair.ui.preferences.components.controls.TwoTargetSwitchPreference
 import app.lawnchair.ui.preferences.components.layout.PreferenceGroup
 import app.lawnchair.ui.preferences.navigation.SearchProviderPreference
 import app.lawnchair.util.FileAccessManager
 import com.android.launcher3.R
+import com.android.launcher3.pm.UserCache
+import com.android.launcher3.util.Executors.MODEL_EXECUTOR
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberPermissionState
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DrawerSearchPreference(
@@ -40,6 +46,11 @@ fun DrawerSearchPreference(
 
     val showDrawerSearchBar = !prefs2.hideAppDrawerSearchBar.getAdapter()
     val hiddenApps = prefs2.hiddenApps.getAdapter().state.value
+    val hasPrivateSpace by produceState(initialValue = false) {
+        val userCache = UserCache.INSTANCE.get(context)
+        // The cache is filled on this executor, which may not have happened yet
+        value = withContext(MODEL_EXECUTOR.asCoroutineDispatcher()) { userCache.hasPrivateSpace() }
+    }
 
     MainSwitchPreference(
         adapter = showDrawerSearchBar,
@@ -47,8 +58,14 @@ fun DrawerSearchPreference(
         modifier = modifier,
     ) {
         PreferenceGroup(heading = stringResource(R.string.general_label)) {
-            ExpandAndShrink(visible = hiddenApps.isNotEmpty()) {
+            if (hiddenApps.isNotEmpty()) {
                 HiddenAppsInSearchPreference()
+            }
+            if (hasPrivateSpace) {
+                SwitchPreference(
+                    adapter = prefs2.hidePrivateSpaceInSearch.getAdapter(),
+                    label = stringResource(id = R.string.hide_private_space_in_search_results),
+                )
             }
             SwitchPreference(
                 adapter = prefs2.autoShowKeyboardInDrawer.getAdapter(),
@@ -64,10 +81,10 @@ fun DrawerSearchPreference(
             )
         }
 
+        val searchAlgorithm = preferenceManager2().searchAlgorithm.getAdapter().state.value
+        val navController = LocalNavController.current
         PreferenceGroup(heading = stringResource(id = R.string.show_search_result_types)) {
-            val searchAlgorithm = preferenceManager2().searchAlgorithm.getAdapter().state.value
             if (searchAlgorithm != LawnchairSearchAlgorithm.ASI_SEARCH) {
-                val navController = LocalNavController.current
                 val canDisable = searchAlgorithm != LawnchairSearchAlgorithm.APP_SEARCH
                 val adapter = prefs.searchResultApps.getAdapter()
 
@@ -97,6 +114,8 @@ fun DrawerSearchPreference(
         }
     }
 }
+
+private fun UserCache.hasPrivateSpace() = userProfiles.any { getUserInfo(it).isPrivate }
 
 @Composable
 private fun ASISearchSettings(prefs: PreferenceManager) {
@@ -156,7 +175,7 @@ private fun LocalSearchSettings(
     val webSuggestionProvider =
         stringResource(prefs2.webSuggestionProvider.getAdapter().state.value.label)
 
-    SearchProviderPreferenceItem(
+    TwoTargetSwitchPreference(
         adapter = prefs.searchResultStartPageSuggestion.getAdapter(),
         label = stringResource(id = R.string.search_pref_result_web_title),
         description = if (webSuggestionProvider == stringResource(CustomWebSearchProvider.label)) {
@@ -171,32 +190,38 @@ private fun LocalSearchSettings(
             navController.navigate(SearchProviderPreference(SearchProviderId.WEB))
         },
     )
-    SearchProviderPreferenceItem(
-        adapter = prefs.searchResultPeople.getAdapter(),
+    val peopleAdapter = prefs.searchResultPeople.getAdapter()
+    val peopleEnabled = rememberPermissionState(android.Manifest.permission.READ_CONTACTS).status.isGranted
+    TwoTargetSwitchPreference(
+        checked = peopleEnabled && peopleAdapter.state.value,
+        onCheckedChange = peopleAdapter::onChange,
+        switchEnabled = peopleEnabled,
         label = stringResource(id = R.string.search_pref_result_people_title),
         description = stringResource(id = R.string.search_pref_result_contacts_description),
         onClick = {
             navController.navigate(SearchProviderPreference(SearchProviderId.CONTACTS))
         },
-        enabled = rememberPermissionState(android.Manifest.permission.READ_CONTACTS).status.isGranted,
     )
-    SearchProviderPreferenceItem(
-        adapter = prefs.searchResultFilesToggle.getAdapter(),
+    val filesAdapter = prefs.searchResultFilesToggle.getAdapter()
+    val filesEnabled = remember { FileAccessManager.getInstance(context) }.hasAnyPermission.collectAsStateWithLifecycle().value
+    TwoTargetSwitchPreference(
+        checked = filesEnabled && filesAdapter.state.value,
+        onCheckedChange = filesAdapter::onChange,
+        switchEnabled = filesEnabled,
         label = stringResource(R.string.search_pref_result_files_title),
         description = stringResource(R.string.search_pref_result_files_description),
         onClick = {
             navController.navigate(SearchProviderPreference(SearchProviderId.FILES))
         },
-        enabled = remember { FileAccessManager.getInstance(context) }.hasAnyPermission.collectAsStateWithLifecycle().value,
     )
-    SearchProviderPreferenceItem(
+    TwoTargetSwitchPreference(
         adapter = prefs.searchResultSettingsEntry.getAdapter(),
         label = stringResource(id = R.string.search_pref_result_settings_title),
         onClick = {
             navController.navigate(SearchProviderPreference(SearchProviderId.SETTINGS))
         },
     )
-    SearchProviderPreferenceItem(
+    TwoTargetSwitchPreference(
         adapter = prefs.searchResulRecentSuggestion.getAdapter(),
         label = stringResource(id = R.string.search_pref_result_history_title),
         onClick = {

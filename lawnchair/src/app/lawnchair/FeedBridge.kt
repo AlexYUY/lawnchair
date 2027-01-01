@@ -108,6 +108,7 @@ class FeedBridge(private val context: Context) {
         open fun isSigned(): Boolean {
             when {
                 BuildConfig.DEBUG -> return true
+
                 Utilities.ATLEAST_P -> {
                     val info =
                         context.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
@@ -115,6 +116,7 @@ class FeedBridge(private val context: Context) {
                     if (signingInfo!!.hasMultipleSigners()) return false
                     return signingInfo.signingCertificateHistory.any { it.hashCode() == signatureHash }
                 }
+
                 else -> {
                     val info = context.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
                     return if (info.signatures!!.any { it.hashCode() != signatureHash }) false else info.signatures!!.isNotEmpty()
@@ -157,6 +159,7 @@ class FeedBridge(private val context: Context) {
 
         fun initializeWhitelist(context: Context) {
             whitelist["com.saulhdev.neofeed"] = getSignatureHash(context, "com.saulhdev.neofeed")
+            whitelist["com.nyancatlabs.whisper"] = getSignatureHash(context, "com.nyancatlabs.whisper")
             whitelist["ua.itaysonlab.homefeeder"] = 0x887456ed
             whitelist["launcher.libre.dev"] = 0x2e9dbab5
             whitelist[SmartspacerConstants.SMARTSPACER_PACKAGE_NAME] = 0x15c6e36f

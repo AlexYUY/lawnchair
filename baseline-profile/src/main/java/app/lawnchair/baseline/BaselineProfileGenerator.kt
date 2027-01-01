@@ -1,5 +1,7 @@
 package app.lawnchair.baseline
 
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.benchmark.macro.junit4.BaselineProfileRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
@@ -14,12 +16,10 @@ import org.junit.runner.RunWith
  * Refer to the [baseline profile documentation](https://d.android.com/topic/performance/baselineprofiles)
  * for more information.
  *
- * You can run the generator with the Generate Baseline Profile run configuration,
- * or directly with `generateBaselineProfile` Gradle task:
+ * Run from the repository root to merge all release channels into src/main/generated/baselineProfiles.
  * ```
- * ./gradlew :lawnchair:generateReleaseBaselineProfile -Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.enabledRules=BaselineProfile
+ * ./gradlew :generateBaselineProfile
  * ```
- * The run configuration runs the Gradle task and applies filtering to run only the generators.
  *
  * Check [documentation](https://d.android.com/topic/performance/benchmarking/macrobenchmark-instrumentation-args)
  * for more information about available instrumentation arguments.
@@ -33,9 +33,11 @@ import org.junit.runner.RunWith
 class BaselineProfileGenerator {
 
     @get:Rule
+    @RequiresApi(Build.VERSION_CODES.P)
     val rule = BaselineProfileRule()
 
     @Test
+    @RequiresApi(Build.VERSION_CODES.P)
     fun generate() {
         rule.collect(Constants.PACKAGE_NAME) {
             // This block defines the app's critical user journey. Here we are interested in

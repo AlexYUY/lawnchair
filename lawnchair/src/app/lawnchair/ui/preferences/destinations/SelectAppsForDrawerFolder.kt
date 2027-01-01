@@ -1,45 +1,43 @@
 ﻿package app.lawnchair.ui.preferences.destinations
 
-import android.content.Context
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.lawnchair.data.folder.FolderEntry
 import app.lawnchair.data.folder.model.FolderViewModel
-import app.lawnchair.ui.OverflowMenu
 import app.lawnchair.ui.preferences.LocalIsExpandedScreen
 import app.lawnchair.ui.preferences.components.AppItem
 import app.lawnchair.ui.preferences.components.AppItemPlaceholder
-import app.lawnchair.ui.preferences.components.layout.PreferenceDivider
 import app.lawnchair.ui.preferences.components.layout.PreferenceLazyColumn
 import app.lawnchair.ui.preferences.components.layout.PreferenceScaffold
 import app.lawnchair.ui.preferences.components.layout.preferenceGroupItems
+import app.lawnchair.ui.preferences.components.reorderable.PositionalList
+import app.lawnchair.ui.preferences.components.reorderable.PositionalListOverflowMenu
+import app.lawnchair.ui.preferences.components.reorderable.PositionalListState
+import app.lawnchair.ui.preferences.components.reorderable.rememberPositionalListState
 import app.lawnchair.util.App
 import app.lawnchair.util.appsState
 import com.android.launcher3.R
-import com.android.launcher3.model.data.AppInfo
-import com.android.launcher3.model.data.ItemInfo
+import com.android.launcher3.util.LabelComparator
 
 @Composable
 fun SelectAppsForDrawerFolder(
@@ -53,76 +51,102 @@ fun SelectAppsForDrawerFolder(
         return
     }
 
-    val context = LocalContext.current
+    // The same order as after sorting in the list.
+    val apps by appsState(comparator = remember { compareBy<App, String>(LabelComparator()) { it.label } })
+    val folderEntry by viewModel.getFolderFlowForId(folderInfoId).collectAsStateWithLifecycle(null)
+    val allFolderItemKeys by viewModel.allFolderItemKeys.collectAsStateWithLifecycle()
 
-    val folders by viewModel.folders.collectAsStateWithLifecycle()
-    val folderInfo by viewModel.folderInfo.collectAsStateWithLifecycle()
-    var allFolderPackages by remember { mutableStateOf(emptySet<String>()) }
-    var selectedAppsInFolder by remember { mutableStateOf(setOf<ItemInfo>()) }
+    SelectAppsForDrawerFolder(
+        folderEntry = folderEntry,
+        apps = apps,
+        allFolderItemKeys = allFolderItemKeys,
+        onUpdate = { title, componentKeys ->
+            viewModel.updateFolderItems(folderInfoId, title, componentKeys)
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun SelectAppsForDrawerFolder(
+    folderEntry: FolderEntry?,
+    apps: List<App>,
+    allFolderItemKeys: Set<String>?,
+    onUpdate: (title: String, componentKeys: List<String>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var filterNonUniqueItems by remember { mutableStateOf(true) }
 
-    LaunchedEffect(folders) {
-        allFolderPackages = folders.flatMap { it.getContents() }
-            .mapNotNull { it.targetPackage }
-            .toSet()
+    val activeIds = remember(folderEntry) {
+        folderEntry?.itemComponentKeys ?: emptyList()
     }
 
-    LaunchedEffect(folderInfo) {
-        selectedAppsInFolder = folderInfo?.getContents()?.toMutableSet() ?: emptySet()
-    }
-
-    LaunchedEffect(folderInfoId) {
-        viewModel.setFolderInfo(folderInfoId, false)
-    }
-
-    val apps by appsState()
-    val filteredApps = apps.filter { app ->
-        if (filterNonUniqueItems) {
-            !allFolderPackages.contains(app.key.componentName.packageName) || selectedAppsInFolder.map { it.targetPackage }.contains(app.key.componentName.packageName)
-        } else {
-            true
+    val (positionalItems, activeCount) = remember(apps, activeIds, filterNonUniqueItems, allFolderItemKeys) {
+        val filtered = apps.filter { app ->
+            if (filterNonUniqueItems) {
+                // Full component keys include the user, so the same app in another
+                // profile (work, dual apps) stays available.
+                val key = app.key.toString()
+                allFolderItemKeys?.contains(key) != true || activeIds.contains(key)
+            } else {
+                true
+            }
         }
+        PositionalListState.prepareCategorizedItems(
+            allItems = filtered,
+            enabledIds = activeIds,
+            idSelector = { it.key.toString() },
+        )
     }
 
-    val loading = folderInfo == null && apps.isEmpty()
+    val loading = folderEntry == null || apps.isEmpty()
+
+    val state = key(loading) {
+        rememberPositionalListState(
+            items = positionalItems,
+            activeCount = activeCount,
+            onOrderChange = { newList, newCount ->
+                val sorted = PositionalListState.sortInactiveItems(newList, newCount) { it.label }
+                val activeKeys = PositionalListState.getEnabledKeys(sorted, newCount)
+                onUpdate(folderEntry?.title.toString(), activeKeys)
+            },
+            labelSelector = { it.label },
+        )
+    }
 
     PreferenceScaffold(
         label = if (loading) {
             stringResource(R.string.loading)
         } else {
-            stringResource(R.string.x_with_y_count, folderInfo?.title.toString(), selectedAppsInFolder.size)
+            stringResource(R.string.x_with_y_count, folderEntry.title, state.activeCount)
         },
         modifier = modifier,
         actions = {
             if (!loading) {
-                ListSortingOptions(
-                    originalList = apps,
-                    filteredList = selectedAppsInFolder,
-                    onUpdateList = { newSet ->
-                        selectedAppsInFolder = newSet
-
-                        viewModel.updateFolderItems(
-                            folderInfoId,
-                            folderInfo?.title.toString(),
-                            newSet.toList(),
-                        )
-                    },
-                    filterUniqueItems = filterNonUniqueItems,
-                    onToggleFilterUniqueItems = {
-                        filterNonUniqueItems = it
-                    },
-                )
+                PositionalListOverflowMenu(
+                    state = state,
+                ) { hideMenu ->
+                    DropdownMenuItem(
+                        onClick = {
+                            filterNonUniqueItems = !filterNonUniqueItems
+                            hideMenu()
+                        },
+                        trailingIcon = {
+                            if (filterNonUniqueItems) Icon(Icons.Rounded.Check, null)
+                        },
+                        text = { Text(stringResource(R.string.folders_filter_duplicates)) },
+                    )
+                }
             }
         },
         isExpandedScreen = LocalIsExpandedScreen.current,
-    ) {
+    ) { contentPadding ->
         Crossfade(targetState = loading, label = "") { isLoading ->
             if (isLoading) {
-                PreferenceLazyColumn(it, enabled = false, state = rememberLazyListState()) {
+                PreferenceLazyColumn(contentPadding, enabled = false, state = rememberLazyListState()) {
                     preferenceGroupItems(
                         count = 20,
                         isFirstChild = true,
-                        dividerStartIndent = 40.dp,
                     ) {
                         AppItemPlaceholder {
                             Spacer(Modifier.width(24.dp))
@@ -130,150 +154,32 @@ fun SelectAppsForDrawerFolder(
                     }
                 }
             } else {
-                PreferenceLazyColumn(it, state = rememberLazyListState()) {
-                    preferenceGroupItems(
-                        filteredApps,
-                        isFirstChild = true,
-                        dividerStartIndent = 40.dp,
-                    ) { _, app ->
-                        key(app.toString()) {
-                            AppItem(
-                                app,
-                                onClick = {
-                                    updateFolderItems(
-                                        app = it,
-                                        items = selectedAppsInFolder,
-                                        context = context,
-                                        onSetChange = { newSet ->
-                                            selectedAppsInFolder = newSet
-
-                                            viewModel.updateFolderItems(
-                                                folderInfoId,
-                                                folderInfo?.title.toString(),
-                                                newSet.filterIsInstance<AppInfo>().toList(),
-                                            )
-                                        },
-                                    )
-                                },
-                            ) {
-                                Checkbox(
-                                    checked = selectedAppsInFolder.any {
-                                        val appInfo = it as? AppInfo
-                                        appInfo?.targetPackage == app.key.componentName.packageName && appInfo.user == app.key.user
-                                    },
-                                    onCheckedChange = null,
-                                )
-                            }
-                        }
-                    }
-                }
+                PositionalAppListPreference(
+                    state = state,
+                    contentPadding = contentPadding,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ListSortingOptions(
-    originalList: List<App>,
-    filteredList: Set<ItemInfo>,
-    onUpdateList: (Set<AppInfo>) -> Unit,
-    filterUniqueItems: Boolean,
-    onToggleFilterUniqueItems: (Boolean) -> Unit,
+private fun PositionalAppListPreference(
+    state: PositionalListState<App, String>,
+    contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    OverflowMenu(modifier) {
-        val originalListPackageNames = originalList
-            .map { it.key.componentName.packageName }
-        DropdownMenuItem(
-            onClick = {
-                val inverseSelectionPackageNames = originalListPackageNames
-                    .filter { items ->
-                        !filteredList.map { it.targetPackage }.contains(items)
-                    }
-                    .toSet()
-
-                val inverseSelection = originalList
-                    .filter {
-                        inverseSelectionPackageNames.contains(it.key.componentName.packageName)
-                    }
-                    .map {
-                        it.toAppInfo(context)
-                    }
-                    .toSet()
-
-                onUpdateList(inverseSelection)
-                hideMenu()
-            },
-            text = {
-                Text(stringResource(R.string.inverse_selection))
-            },
-        )
-
-        val selectedAll = originalListPackageNames == filteredList.map { it.targetPackage }
-        DropdownMenuItem(
-            onClick = {
-                onUpdateList(
-                    if (selectedAll) {
-                        emptySet()
-                    } else {
-                        originalList.map { app ->
-                            app.toAppInfo(context)
-                        }.toSet()
-                    },
-                )
-                hideMenu()
-            },
-            text = {
-                Text(
-                    stringResource(if (selectedAll) R.string.deselect_all else R.string.select_all),
-                )
-            },
-        )
-        DropdownMenuItem(
-            onClick = {
-                onToggleFilterUniqueItems(!filterUniqueItems)
-                hideMenu()
-            },
-            trailingIcon = {
-                if (filterUniqueItems) {
-                    Icon(Icons.Rounded.Check, contentDescription = null)
-                }
-            },
-            text = {
-                Text(stringResource(R.string.folders_filter_duplicates))
-            },
-        )
-        PreferenceDivider(modifier = Modifier.padding(vertical = 8.dp))
-        DropdownMenuItem(
-            onClick = {
-                onUpdateList(
-                    emptySet(),
-                )
-            },
-            text = {
-                Text(stringResource(R.string.action_reset))
-            },
-        )
-    }
-}
-
-fun updateFolderItems(
-    app: App,
-    items: Set<ItemInfo>,
-    context: Context,
-    onSetChange: (Set<ItemInfo>) -> Unit,
-) {
-    val newSet = items.toMutableSet().apply {
-        val isChecked = any { it is AppInfo && it.targetPackage == app.key.componentName.packageName && it.user == app.key.user }
-        if (isChecked) {
-            removeIf { it is AppInfo && it.targetPackage == app.key.componentName.packageName && it.user == app.key.user }
-        } else {
-            add(
-                app.toAppInfo(context),
+    PositionalList(
+        state = state,
+        itemContent = { app, dragHandle, toggle ->
+            AppItem(
+                app = app,
+                onClick = {},
+                widget = dragHandle,
+                endWidget = toggle,
             )
-        }
-    }
-
-    onSetChange(newSet)
+        },
+        contentPadding = contentPadding,
+        modifier = modifier,
+    )
 }

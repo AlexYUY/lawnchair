@@ -2,41 +2,19 @@
     $schema: 'https://docs.renovatebot.com/renovate-schema.json',
     extends: [
         'config:recommended',
+        'helpers:pinGitHubActionDigests',
     ],
     labels: [
         'dependencies',
     ],
     packageRules: [
+        // Enable auto-merge for minor/patch updates.
         {
-            groupName: 'Kotlin and KSP',
-            matchPackageNames: [
-                'com.google.devtools.ksp{/,}**',
-                '/org.jetbrains.kotlin.*/'
+            matchUpdateTypes: [
+                'minor',
+                'patch',
             ],
-        },
-        {
-            groupName: 'AGP',
-            matchPackageNames: [
-                '/com.android.*/',
-            ],
-        },
-        {
-            groupName: 'dev.rikka.tools.refine',
-            matchPackageNames: [
-                'dev.rikka.tools.refine{/,}**',
-            ],
-        },
-        {
-            groupName: 'androidx.lifecycle',
-            matchPackageNames: [
-                '/androidx.lifecycle:*/',
-            ],
-        },
-        {
-            groupName: 'Dagger',
-            matchPackageNames: [
-                'com.google.dagger{/,}**',
-            ],
+            automerge: true,
         },
     ],
 }

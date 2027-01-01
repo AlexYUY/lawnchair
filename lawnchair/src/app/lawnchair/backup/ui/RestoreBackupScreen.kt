@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -90,11 +91,13 @@ fun RestoreBackupScreen(
     ) {
         when (uiState) {
             is RestoreBackupUiState.Success -> RestoreBackupOptions(isPortrait, uiState.backup)
+
             is RestoreBackupUiState.Loading -> {
                 Box(modifier = Modifier.fillMaxSize()) {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
             }
+
             is RestoreBackupUiState.Error -> {
                 val context = LocalContext.current
                 val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -202,6 +205,7 @@ fun ColumnScope.RestoreBackupOptions(
                 .align(Alignment.CenterEnd)
                 .fillMaxWidth(),
             enabled = contents != 0 && !restoringBackup,
+            shapes = ButtonDefaults.shapes(),
         ) {
             Text(text = stringResource(id = R.string.action_restore))
         }

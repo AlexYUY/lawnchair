@@ -8,14 +8,21 @@ import androidx.core.graphics.drawable.toBitmap
 import app.lawnchair.data.AppDatabase
 import app.lawnchair.data.wallpaper.Wallpaper
 import app.lawnchair.util.bitmapToByteArray
-import com.android.launcher3.util.MainThreadInitializedObject
+import com.android.launcher3.dagger.ApplicationContext
+import com.android.launcher3.dagger.LauncherAppComponent
+import com.android.launcher3.dagger.LauncherAppSingleton
+import com.android.launcher3.util.DaggerSingletonObject
 import com.android.launcher3.util.SafeCloseable
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import javax.inject.Inject
 import kotlinx.coroutines.runBlocking
 
-class WallpaperService(val context: Context) : SafeCloseable {
+@LauncherAppSingleton
+class WallpaperService @Inject constructor(
+    @ApplicationContext private val context: Context,
+) : SafeCloseable {
 
     val dao = AppDatabase.Companion.INSTANCE.get(context).wallpaperDao()
 
@@ -43,7 +50,7 @@ class WallpaperService(val context: Context) : SafeCloseable {
 
         val checksum = calculateChecksum(imageData)
 
-        val existingWallpapers = dao.getTopWallpapers()
+        val existingWallpapers = loadTopWallpapers()
 
         if (existingWallpapers.any { it.checksum == checksum }) {
             Log.d("WallpaperService", "Wallpaper already exists with checksum: $checksum")
@@ -83,7 +90,7 @@ class WallpaperService(val context: Context) : SafeCloseable {
     }
 
     suspend fun updateWallpaperRank(selectedWallpaper: Wallpaper) {
-        val topWallpapers = dao.getTopWallpapers()
+        val topWallpapers = loadTopWallpapers()
         val currentTime = System.currentTimeMillis()
 
         dao.updateWallpaper(selectedWallpaper.id, rank = 0, timestamp = currentTime)
@@ -95,9 +102,17 @@ class WallpaperService(val context: Context) : SafeCloseable {
         }
     }
 
-    fun getTopWallpapers(): List<Wallpaper> = runBlocking {
-        val wallpapers = dao.getTopWallpapers()
-        wallpapers.ifEmpty { emptyList() }
+    fun getTopWallpapers(): List<Wallpaper> = runBlocking { loadTopWallpapers() }
+
+    /**
+     * Returns the most recent wallpapers. Entries whose image can't be read are removed: a backup
+     * contains the list but not the images, so after a restore the paths may lead nowhere or into
+     * the data of another app.
+     */
+    suspend fun loadTopWallpapers(): List<Wallpaper> {
+        val (readable, unreadable) = dao.getTopWallpapers().partition { File(it.imagePath).canRead() }
+        unreadable.forEach { dao.deleteWallpaper(it.id) }
+        return readable
     }
 
     private fun deleteWallpaperFile(imagePath: String) {
@@ -130,6 +145,6 @@ class WallpaperService(val context: Context) : SafeCloseable {
     }
     companion object {
         @JvmField
-        val INSTANCE = MainThreadInitializedObject(::WallpaperService)
+        val INSTANCE = DaggerSingletonObject(LauncherAppComponent::getWallpaperService)
     }
 }

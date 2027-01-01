@@ -1,60 +1,62 @@
 import app.cash.licensee.SpdxId
 import com.android.build.gradle.api.AndroidBasePlugin
+import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    id 'com.android.application' version "8.13.0"
-    id 'com.android.library' version "8.13.0" apply false
-    id 'com.android.test' version '8.13.0' apply false
-    id 'androidx.baselineprofile' version '1.4.1'
-    id 'org.jetbrains.kotlin.android' version "2.1.10"
-    id 'org.jetbrains.kotlin.plugin.compose' version "2.1.10"
-    id 'org.jetbrains.kotlin.plugin.parcelize' version "2.1.10"
-    id 'org.jetbrains.kotlin.plugin.serialization' version "2.1.10"
-    id "com.google.devtools.ksp" version "2.1.10-1.0.31"
-    id 'com.google.protobuf' version "0.9.5"
-    id 'app.cash.licensee' version "1.13.0"
-    id 'dev.rikka.tools.refine' version "4.4.0"
-    id 'com.diffplug.spotless' version '8.0.0'
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.android.test) apply false
+    alias(libs.plugins.androidx.baselineprofile)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.parcelize)
+    alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.google.ksp)
+    alias(libs.plugins.google.protobuf)
+    alias(libs.plugins.cash.licensee)
+    alias(libs.plugins.rikka.refine)
+    alias(libs.plugins.diffplug.spotless)
 }
-
 
 allprojects {
     plugins.withType(AndroidBasePlugin).configureEach {
         android {
-            buildToolsVersion "36.0.0"
-            compileSdk 36
+            buildToolsVersion = "37.0.0"
+            compileSdk {
+                version = release(37) {
+                    minorApiLevel = 2
+                }
+            }
             defaultConfig {
-                minSdk 26
-                targetSdk 35
+                minSdk = 26
+                targetSdk = 37
                 vectorDrawables.useSupportLibrary = true
             }
             lint {
-                abortOnError true
-                checkReleaseBuilds false
+                abortOnError = true
+                checkReleaseBuilds = false
             }
             compileOptions {
-                sourceCompatibility = JavaVersion.VERSION_17
-                targetCompatibility = JavaVersion.VERSION_17
+                sourceCompatibility = libs.versions.jdkRelease.get()
+                targetCompatibility = libs.versions.jdkRelease.get()
             }
         }
         dependencies {
-            implementation 'androidx.core:core-ktx:1.17.0'
+            implementation libs.androidx.core.ktx
+            implementation libs.androidx.core.animation
         }
     }
 
     plugins.withId('com.google.protobuf') {
-        def protocVersion = '4.32.1'
         protobuf {
             // Configure the protoc executable
             protoc {
-                artifact = "com.google.protobuf:protoc:${protocVersion}"
+                artifact = libs.protobuf.protoc.get().toString()
             }
             generateProtoTasks {
                 all().configureEach { task ->
                     task.builtins {
-                        remove java
                         java {
                             option "lite"
                         }
@@ -63,29 +65,26 @@ allprojects {
             }
         }
         dependencies {
-            implementation "com.google.protobuf:protobuf-javalite:$protocVersion"
+            implementation libs.protobuf.javalite
         }
     }
 
     plugins.withType(JavaBasePlugin).configureEach {
         java {
-            sourceCompatibility = JavaVersion.VERSION_17
-            targetCompatibility = JavaVersion.VERSION_17
+            sourceCompatibility = libs.versions.jdkRelease.get()
+            targetCompatibility = libs.versions.jdkRelease.get()
         }
     }
 
     tasks.withType(KotlinCompile).configureEach {
         compilerOptions {
-            freeCompilerArgs.add(
-                "-Xjvm-default=all",
-            )
-            jvmTarget = JvmTarget.JVM_17
+            jvmDefault = JvmDefaultMode.ENABLE
+            jvmTarget = JvmTarget.fromTarget(libs.versions.jdkRelease.get())
         }
     }
 
     ext {
         FRAMEWORK_PREBUILTS_DIR = "$rootDir/prebuilts/libs"
-        daggerVersion = '2.55'
 
         addFrameworkJar = { String name ->
             def frameworkJar = new File(FRAMEWORK_PREBUILTS_DIR, name)
@@ -94,10 +93,12 @@ allprojects {
             }
             gradle.projectsEvaluated {
                 tasks.withType(JavaCompile).configureEach {
+                    // Make sure the frameworkJar is always first in the classpath.
                     classpath = files(frameworkJar, classpath)
                 }
                 tasks.withType(KotlinCompile).configureEach {
-                    libraries.from(files(frameworkJar))
+                    // Make sure the frameworkJar is always first in the classpath.
+                    libraries.setFrom files(frameworkJar, libraries)
                 }
             }
             dependencies {
@@ -107,9 +108,9 @@ allprojects {
 
         compileOnlyCommonJars = {
             dependencies {
-                compileOnly fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'SystemUI-core.jar')
-                compileOnly fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'SystemUI-statsd.jar')
-                compileOnly fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'WindowManager-Shell-15.jar')
+                compileOnly fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'SystemUI-core-16.jar')
+                compileOnly fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'SystemUI-statsd-16.jar')
+                compileOnly fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'WindowManager-Shell-16.jar')
 
                 compileOnly projects.compatLib
                 compileOnly projects.compatLib.compatLibVQ
@@ -118,6 +119,7 @@ allprojects {
                 compileOnly projects.compatLib.compatLibVT
                 compileOnly projects.compatLib.compatLibVU
                 compileOnly projects.compatLib.compatLibVV
+                compileOnly projects.compatLib.compatLibVBaklava
             }
         }
     }
@@ -130,23 +132,30 @@ final def buildCommit = providers.exec {
 final def ciBuild = System.getenv("CI") == "true"
 final def ciRef = System.getenv("GITHUB_REF") ?: ""
 final def ciRunNumber = System.getenv("GITHUB_RUN_NUMBER") ?: ""
-final def isReleaseBuild = ciBuild && ciRef.contains("beta")
+final def isReleaseBuild = ciBuild
+        && (ciRef.endsWith("-alpha")
+        || ciRef.endsWith("-beta")
+        || ciRef.endsWith("-rc")
+        || ciRef.endsWith("-stable"))
 final def devReleaseName = ciBuild ? "Dev.(#${ciRunNumber})" : "Dev.(${buildCommit})"
-final def version = "15"
+
+final def version = "16"
 final def releaseName = "Beta 1"
 final def versionDisplayName = "${version}.${isReleaseBuild ? releaseName : devReleaseName}"
 final def majorVersion = versionDisplayName.split("\\.")[0]
 
-final def quickstepMinSdk = "29"
-final def quickstepMaxSdk = "35"
+final def quickstepMinSdk = "35"
+final def quickstepMaxSdk = "37"
 
 android {
-    namespace "com.android.launcher3"
+    namespace = "com.android.launcher3"
     defaultConfig {
-        // Lawnchair Launcher 15.0 Beta 1
-        // See CONTRIBUTING.md#versioning-scheme
-        versionCode 15_00_02_01
-        versionName "${versionDisplayName}"
+        /*
+         * Lawnchair Launcher 16.0 Beta 1.0
+         * see https://docs.lawnchair.app/developers/standards/development-workflow#versioning-scheme
+         */
+        versionCode = 16_00_02_01_00
+        versionName = "${versionDisplayName}"
         buildConfigField "String", "VERSION_DISPLAY_NAME", "\"${versionDisplayName}\""
         buildConfigField "String", "MAJOR_VERSION", "\"${majorVersion}\""
         buildConfigField "String", "COMMIT_HASH", "\"${buildCommit}\""
@@ -158,57 +167,57 @@ android {
         buildConfigField "int", "QUICKSTEP_MAX_SDK", quickstepMaxSdk
     }
 
-    applicationVariants.configureEach { variant ->
-        variant.outputs.configureEach {
-            def channel = variant.productFlavors.last().name
-            outputFileName = "Lawnchair.${variant.versionName}.$channel.${variant.buildType.name}.apk"
-        }
-    }
-
     androidResources {
-        generateLocaleConfig true
+        generateLocaleConfig = true
     }
 
     buildFeatures {
-        aidl true
-        buildConfig true
-        resValues true
+        aidl = true
+        buildConfig = true
+        resValues = true
     }
 
-    packagingOptions.resources.excludes += [
-        "**/*.proto",
-        "**/*.bin",
-        "**/*.java",
-        "**/*.properties",
-        "**/*.version",
-        "**/*.*_module",
-        "com/**",
-        "google/**",
-        "kotlin/**",
-        "kotlinx/**",
-        "okhttp3/**",
-        "META-INF/services/**",
-        "META-INF/com/**",
-        "META-INF/licenses/**",
-        "META-INF/AL2.0",
-        "META-INF/LGPL2.1",
-    ]
+    packaging {
+        resources {
+            excludes += [
+                "**/*.proto",
+                "**/*.bin",
+                "**/*.java",
+                "**/*.properties",
+                "**/*.version",
+                "**/*.*_module",
+                "com/**",
+                "google/**",
+                "kotlin/**",
+                "kotlinx/**",
+                "okhttp3/**",
+                "META-INF/services/**",
+                "META-INF/com/**",
+                "META-INF/licenses/**",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+            ]
+        }
+    }
 
     // Load all proguard configs from AOSP
-    def proguardFilesFromAosp = allprojects
-        .collect { it.file("proguard.flags") }
-        .findAll { it.exists() }
-        .toArray()
+    def proguardFilesFromAosp = allprojects.collect { proj ->
+        [
+            'proguard.flags',
+            'proguard_flags.flags',
+            'proguard_plugins.flags'
+        ].collect { proj.file(it) }
+    }.flatten().findAll { it.exists() }.toArray()
 
     def releaseSigning
     try {
         def keystoreProperties = new Properties()
         keystoreProperties.load(rootProject.file("keystore.properties").newInputStream())
         releaseSigning = signingConfigs.create("release") {
-            keyAlias keystoreProperties['keyAlias']
-            keyPassword keystoreProperties['keyPassword']
-            storeFile rootProject.file(keystoreProperties['storeFile'])
-            storePassword keystoreProperties['storePassword']
+            keyAlias = keystoreProperties['keyAlias']
+            keyPassword = keystoreProperties['keyPassword']
+            storeFile = rootProject.file(keystoreProperties['storeFile'])
+            storePassword = keystoreProperties['storePassword']
         }
     } catch (Exception ignored) {
         releaseSigning = signingConfigs.debug
@@ -216,35 +225,31 @@ android {
 
     buildTypes {
         all {
-            signingConfig releaseSigning
-
-            applicationVariants.configureEach { variant ->
-                variant.outputs.configureEach {
-                    def channel = variant.productFlavors.last().name
-                    // Override signingConfig to debug if the "nightly" flavor is selected
-                    if (channel.any { it == "nightly" }) {
-                        signingConfig = signingConfigs.debug
-                    }
-                }
-            }
-            pseudoLocalesEnabled true
+            signingConfig = releaseSigning
+            pseudoLocalesEnabled = true
         }
 
         debug {
-            applicationIdSuffix ".debug"
+            applicationIdSuffix = ".debug"
             resValue("string", "derived_app_name", "Lawnchair (Debug)")
+
+            manifestPlaceholders.quickstepMinSdk = "0"
+            manifestPlaceholders.quickstepMaxSdk = "100000"
+            buildConfigField "int", "QUICKSTEP_MIN_SDK", "0"
+            buildConfigField "int", "QUICKSTEP_MAX_SDK", "100000"
         }
 
         release {
             resValue("string", "derived_app_name", "Lawnchair")
-            minifyEnabled true
-            shrinkResources true
+            minifyEnabled = true
+            shrinkResources = true
+            pseudoLocalesEnabled = false
             proguardFiles proguardFilesFromAosp + "proguard.pro"
         }
     }
 
     compileOptions {
-        coreLibraryDesugaringEnabled true
+        coreLibraryDesugaringEnabled = true
     }
 
     dependenciesInfo {
@@ -257,28 +262,28 @@ android {
 
     productFlavors {
         lawn {
-            dimension "app"
+            dimension = "app"
         }
 
         withQuickstep {
-            dimension "recents"
-            minSdk 26
+            dimension = "recents"
+            minSdk = 26
         }
 
         github {
-            applicationId 'app.lawnchair'
-            dimension "channel"
+            applicationId = 'app.lawnchair'
+            dimension = "channel"
         }
 
         nightly {
-            applicationId 'app.lawnchair.nightly'
-            dimension "channel"
+            applicationId = 'app.lawnchair.nightly'
+            dimension = "channel"
         }
 
         play {
-            applicationId "app.lawnchair.play"
-            dimension "channel"
-            isDefault true
+            applicationId = "app.lawnchair.play"
+            dimension = "channel"
+            isDefault = true
         }
 
         configureEach {
@@ -289,7 +294,11 @@ android {
     sourceSets {
         main {
             res.srcDirs = ['res']
-            java.srcDirs = ['src', 'src_plugins']
+
+            // Lawnchair-TODO: Don't include Compose Disabled, but there's has to be another way of making this NOT long
+            java.srcDirs = ['src', 'src_plugins', 'compose/facade/core', 'compose/facade/enabled', 'compose/features']
+            kotlin.directories.addAll('src', 'src_plugins', 'compose/facade/core', 'compose/facade/enabled', 'compose/features')
+
             manifest.srcFile 'AndroidManifest-common.xml'
             proto {
                 srcDirs = ['protos/', 'quickstep/protos_overrides/']
@@ -298,6 +307,7 @@ android {
 
         lawn {
             java.srcDirs = ['src_flags', 'src_shortcuts_overrides', 'lawnchair/src', 'tests/shared']
+            kotlin.directories.addAll('src_flags', 'src_shortcuts_overrides', 'lawnchair/src', 'tests/shared')
             aidl.srcDirs = ['lawnchair/aidl']
             res.srcDirs = ['lawnchair/res', 'platform_frameworks_libs_systemui/animationlib/res']
             manifest.srcFile "lawnchair/AndroidManifest.xml"
@@ -315,6 +325,7 @@ android {
 
         nightly {
             manifest.srcFile "nightly/AndroidManifest.xml"
+            res.srcDirs = ["nightly/res"]
         }
 
         lawnWithQuickstepGithub {
@@ -331,38 +342,65 @@ android {
 
         withQuickstep {
             res.srcDirs = ['quickstep/res', 'quickstep/recents_ui_overrides/res']
-            java.srcDirs = ['quickstep/src', 'quickstep/recents_ui_overrides/src']
+            java.srcDirs = ['quickstep/src', 'quickstep/dagger', 'quickstep/recents_ui_overrides/src', 'quickstep/src_protolog']
+            kotlin.directories.addAll('quickstep/src', 'quickstep/dagger', 'quickstep/recents_ui_overrides/src', 'quickstep/src_protolog')
             manifest.srcFile "quickstep/AndroidManifest.xml"
         }
     }
 }
 
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def channel = variant.productFlavors.last().second
+        variant.outputs.forEach { output ->
+            output.outputFileName.set("Lawnchair.${output.versionName.get()}.$channel.${variant.buildType}.apk")
+        }
+
+        // Lawnchair-TODO: A better way to sync proto file to the IDE preventing missing or outdated result. Please remove if this is the best solution we have right now
+        def capitalizedVariantName = variant.name.substring(0, 1).toUpperCase(java.util.Locale.ROOT) + variant.name.substring(1)
+        def generatedProtoJavaDir = layout.buildDirectory
+            .dir("generated/java/generate${capitalizedVariantName}Proto/java")
+            .get()
+            .asFile
+        variant.sources.java.addStaticSourceDirectory(generatedProtoJavaDir.absolutePath)
+    }
+}
+
+baselineProfile {
+    saveInSrc = true
+    mergeIntoMain = true
+    automaticGenerationDuringBuild = false
+}
+
 composeCompiler {
     stabilityConfigurationFiles.addAll(
-        [
-            layout.projectDirectory.file("compose_compiler_config.conf"),
-        ]
+        layout.projectDirectory.file("compose_compiler_config.conf"),
     )
     reportsDestination = layout.buildDirectory.dir("compose_build_reports")
 }
 
-addFrameworkJar('framework-15.jar')
+addFrameworkJar('framework-16.jar')
 
 dependencies {
     implementation projects.iconloaderlib
     implementation projects.searchuilib
     implementation projects.animationlib
+    implementation projects.msdllib
+    implementation projects.contextualeducationlib
+    implementation projects.viewcapturelib
+    implementation projects.displaylib
+    implementation projects.mechanics
 
     // Recents lib dependency
     withQuickstepCompileOnly projects.hiddenApi
     withQuickstepImplementation projects.shared
-    withQuickstepImplementation projects.anim
+    withQuickstepImplementation projects.animation
     withQuickstepImplementation projects.unfold
-    withQuickstepImplementation projects.viewcapture
     withQuickstepImplementation projects.log
     withQuickstepCompileOnly projects.plugin
     withQuickstepImplementation projects.plugincore
     withQuickstepCompileOnly projects.common
+    withQuickstepCompileOnly projects.utils
 
     // QuickSwitch Compat
     withQuickstepImplementation projects.compatLib
@@ -372,110 +410,119 @@ dependencies {
     withQuickstepImplementation projects.compatLib.compatLibVT
     withQuickstepImplementation projects.compatLib.compatLibVU
     withQuickstepImplementation projects.compatLib.compatLibVV
+    withQuickstepImplementation projects.compatLib.compatLibVBaklava
     withQuickstepImplementation projects.wmshell
     withQuickstepImplementation projects.flags
-    implementation 'androidx.dynamicanimation:dynamicanimation:1.1.0'
+    withQuickstepImplementation projects.dagger
+    withQuickstepImplementation projects.concurrent
+//    withQuickstepImplementation projects.compose
+    withQuickstepImplementation projects.modules.widgetpicker
+    implementation libs.androidx.dynamicanimation
 
-    implementation fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'SystemUI-statsd-15.jar')
-    implementation fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'WindowManager-Shell-15.jar')
-    withQuickstepCompileOnly fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'framework-15.jar')
+    implementation fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'SystemUI-statsd-16.jar')
+    implementation fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'WindowManager-Shell-16.jar')
+    withQuickstepCompileOnly fileTree(dir: FRAMEWORK_PREBUILTS_DIR, include: 'framework-16.jar')
+    coreLibraryDesugaring libs.android.desugarJdkLibs
 
-    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    implementation libs.androidx.profileinstaller
 
-    implementation 'androidx.profileinstaller:profileinstaller:1.4.1'
-    baselineProfile projects.baselineProfile
+    implementation libs.androidx.recyclerview
+    implementation libs.androidx.preference.ktx
 
-    implementation "androidx.recyclerview:recyclerview:1.4.0"
-    implementation "androidx.preference:preference-ktx:1.2.1"
+    implementation libs.javax.inject
+    implementation libs.kotlinx.coroutines.android
+    implementation libs.kotlinx.serialization.json
+    implementation libs.chickenhook.restrictionbypass
+    implementation libs.rikka.refine.runtime
 
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
-    implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1'
-    implementation 'com.github.ChickenHook:RestrictionBypass:2.2'
-    implementation 'dev.rikka.tools.refine:runtime:4.4.0'
+    implementation libs.androidx.activity.compose
+    implementation libs.androidx.constraintlayout
+    implementation libs.androidx.datastore.preferences
 
-    implementation platform("androidx.compose:compose-bom:2025.09.01")
-    implementation "androidx.compose.ui:ui"
-    implementation "androidx.compose.ui:ui-util"
-    debugImplementation "androidx.compose.ui:ui-tooling"
-    implementation "androidx.compose.ui:ui-tooling-preview"
-    implementation "androidx.compose.ui:ui-text-google-fonts"
-    implementation "androidx.compose.foundation:foundation"
-    implementation "androidx.compose.material:material-icons-extended"
-    implementation "androidx.compose.material:material"
-    implementation "androidx.compose.runtime:runtime-livedata"
-    implementation 'androidx.compose.material3:material3'
-    implementation 'androidx.compose.material3:material3-window-size-class'
-    implementation "androidx.activity:activity-compose:1.11.0"
-    implementation "androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4"
-    implementation "androidx.navigation:navigation-compose:2.9.5"
-    implementation "androidx.constraintlayout:constraintlayout:2.2.1"
-    implementation "androidx.palette:palette-ktx:1.0.0"
-    implementation "androidx.slice:slice-core:1.1.0-alpha02"
-    def accompanistVersion = '0.37.3'
-    implementation "com.google.accompanist:accompanist-adaptive:$accompanistVersion"
-    implementation "com.google.accompanist:accompanist-drawablepainter:$accompanistVersion"
-    implementation "com.google.accompanist:accompanist-permissions:$accompanistVersion"
-    implementation "com.google.android.material:material:1.13.0"
-    implementation "io.github.fornewid:material-motion-compose-core:1.2.1"
-    implementation 'dev.kdrag0n:colorkt:1.0.5'
-    implementation 'io.coil-kt:coil-compose:2.7.0'
-    implementation 'me.xdrop:fuzzywuzzy:1.4.0'
-    def optoVersion = "1.0.18"
-    implementation "com.patrykmichalik.opto:domain:$optoVersion"
-    implementation "com.patrykmichalik.opto:core:$optoVersion"
-    implementation "com.patrykmichalik.opto:compose:$optoVersion"
-    implementation "androidx.datastore:datastore-preferences:1.1.7"
-    def retrofitVersion = "3.0.0"
-    implementation "com.squareup.retrofit2:retrofit:$retrofitVersion"
-    implementation "com.squareup.retrofit2:converter-kotlinx-serialization:$retrofitVersion"
-    implementation "com.squareup.okhttp3:okhttp:5.1.0"
+    implementation platform(libs.compose.bom)
+    implementation libs.compose.ui
+    implementation libs.compose.ui.util
+    implementation libs.blur.engine.view
+    implementation libs.blur.engine.compose
+    implementation libs.compose.ui.graphics
+    implementation libs.bundles.graphics
+    debugImplementation libs.compose.ui.tooling
+    implementation libs.compose.ui.tooling.preview
+    implementation libs.compose.ui.google.fonts
+    implementation libs.compose.foundation
+    implementation libs.compose.material.icons
+    implementation libs.compose.runtime.livedata
+    implementation libs.compose.material3
+    implementation libs.compose.material3.windowSizeClass
+    implementation libs.androidx.lifecycle.viewmodel.compose
+    implementation libs.androidx.navigation.compose
+    implementation libs.androidx.palette.ktx
+    implementation libs.androidx.slice.core
+    implementation libs.bundles.accompanist
+    implementation libs.google.material
+    implementation libs.material.motion.compose
+    implementation libs.kdrag0n.colorkt
+    implementation libs.coil.compose
+    implementation libs.xdrop.fuzzywuzzy
 
-    def roomVersion = '2.7.2'
-    implementation "androidx.room:room-runtime:$roomVersion"
-    implementation "androidx.room:room-ktx:$roomVersion"
-    ksp "androidx.room:room-compiler:$roomVersion"
+    implementation libs.bundles.opto
 
-    implementation "com.github.topjohnwu.libsu:service:6.0.0"
+    implementation libs.bundles.retrofit
 
-    // Persian Date
-    implementation 'com.github.samanzamani:PersianDate:1.7.1'
+    implementation libs.bundles.room
+    ksp libs.room.compiler
 
-    implementation 'com.airbnb.android:lottie:6.6.10'
+    implementation libs.libsu.service
+    implementation libs.shizuku.api
+    implementation libs.shizuku.provider
+
+    implementation libs.airbnb.lottie
 
     // Compose drag and drop library
-    implementation 'sh.calvin.reorderable:reorderable:2.5.1'
+    implementation libs.reorderable
 
     // Smartspacer
-    implementation('com.kieronquinn.smartspacer:sdk-client:1.1.2') {
+    implementation(libs.smartspacer.sdk) {
         exclude group: "com.github.skydoves", module: "balloon"
     }
 
-    implementation 'io.github.hokofly:hoko-blur:1.5.5'
 
-    implementation "androidx.window:window:1.5.0"
+    implementation libs.androidx.window
+
+    ksp libs.dagger.compiler
+    implementation libs.dagger.hilt.android
+    ksp libs.dagger.hilt.compiler
+
+    implementation libs.google.guava
+
+    implementation libs.androidx.exifinterface
+
+    debugImplementation libs.leakcanary.android
+    debugImplementation libs.leakcanary.androidstudio
 }
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
-    arg("room.generateKotlin", "true")
-    arg("room.incremental", "true")
+    arg("dagger.hilt.disableModulesHaveInstallInCheck", "true")
 }
 
 
 spotless {
     java {
-        target("compatLib/**/src/**/*.java")
+        // LC-Note: Don't spotless AOSP code in compatlib
+        // target("compatLib/**/src/**/*.java")
         googleJavaFormat().aosp()
         removeUnusedImports()
     }
     kotlin {
         target("lawnchair/src/**/*.kt")
-        ktlint().customRuleSets([
-            "io.nlopez.compose.rules:ktlint:0.4.27",
+        ktlint(libs.ktlint.get().version).customRuleSets([
+            libs.composeRules.get().toString()
         ]).editorConfigOverride([
             "ktlint_compose_compositionlocal-allowlist": "disabled",
             "ktlint_compose_lambda-param-event-trailing": "disabled",
             "ktlint_compose_content-slot-reused": "disabled",
+            "ktlint_compose_state-param-check": "disabled",
         ])
     }
 }
@@ -484,11 +531,14 @@ licensee {
     allow(SpdxId.Apache_20)
     allow(SpdxId.BSD_3_Clause)
     allow(SpdxId.GPL_20_or_later)
-    allowDependency("com.github.topjohnwu.libsu", "core", "6.0.0")
-    allowDependency("com.github.topjohnwu.libsu", "service", "6.0.0")
+    allowDependency(libs.libsu.core)
+    allowDependency(libs.libsu.service)
     allowUrl("https://github.com/patrykmichalik/opto/blob/master/LICENSE")
     allowUrl("https://github.com/RikkaApps/HiddenApiRefinePlugin/blob/main/LICENSE")
+    // MIT
+    allowUrl("https://github.com/RikkaApps/Shizuku-API/blob/master/LICENSE")
     allowUrl("https://opensource.org/licenses/mit-license.php")
 
     bundleAndroidAsset = true
+    androidAssetReportPath = 'licenses.json'
 }

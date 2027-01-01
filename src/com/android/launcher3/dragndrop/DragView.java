@@ -20,6 +20,8 @@ import static android.view.View.MeasureSpec.EXACTLY;
 import static android.view.View.MeasureSpec.makeMeasureSpec;
 
 import static com.android.launcher3.LauncherAnimUtils.VIEW_ALPHA;
+import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_APPWIDGET;
+import static com.android.launcher3.LauncherSettings.Favorites.ITEM_TYPE_DEEP_SHORTCUT;
 import static com.android.launcher3.icons.FastBitmapDrawable.getDisabledColorFilter;
 import static com.android.launcher3.util.Executors.MODEL_EXECUTOR;
 
@@ -38,6 +40,8 @@ import android.graphics.ColorFilter;
 import android.graphics.Path;
 import android.graphics.Picture;
 import android.graphics.Rect;
+import com.android.launcher3.graphics.ShapeDelegate;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -58,15 +62,21 @@ import androidx.dynamicanimation.animation.SpringAnimation;
 import androidx.dynamicanimation.animation.SpringForce;
 
 import com.android.app.animation.Interpolators;
+import com.android.launcher3.Flags;
 import com.android.launcher3.R;
 import com.android.launcher3.Utilities;
+import com.android.launcher3.graphics.ThemeManager;
 import com.android.launcher3.icons.FastBitmapDrawable;
-import com.android.launcher3.icons.LauncherIcons;
+import com.android.launcher3.icons.IconNormalizer;
 import com.android.launcher3.model.data.ItemInfo;
 import com.android.launcher3.util.RunnableList;
 import com.android.launcher3.views.ActivityContext;
 import com.android.launcher3.views.BaseDragLayer;
 
+import app.lawnchair.theme.blur.BlurTokens;
+import app.lawnchair.theme.blur.GlassDrawable;
+import app.lawnchair.theme.blur.GlassShapeFit;
+import app.lawnchair.util.LawnchairUtilsKt;
 import app.lawnchair.icons.CustomAdaptiveIconDrawable;
 
 /** A custom view for rendering an icon, folder, shortcut or widget during drag-n-drop. */
@@ -117,10 +127,11 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
     private SpringFloatValue mTranslateX, mTranslateY;
     private Path mScaledMaskPath;
     private Drawable mBadge;
+    private int mItemType;
 
     public DragView(T launcher, Drawable drawable, int registrationX,
-                    int registrationY, final float initialScale, final float scaleOnDrop,
-                    final float finalScaleDps) {
+            int registrationY, final float initialScale, final float scaleOnDrop,
+            final float finalScaleDps) {
         this(launcher, getViewFromDrawable(launcher, drawable),
                 drawable.getIntrinsicWidth(), drawable.getIntrinsicHeight(),
                 registrationX, registrationY, initialScale, scaleOnDrop, finalScaleDps);
@@ -142,8 +153,8 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
      * @param finalScaleDps the scale used in the zoom out animation when the drag view is shown.
      */
     public DragView(T activity, View content, int width, int height, int registrationX,
-                    int registrationY, final float initialScale, final float scaleOnDrop,
-                    final float finalScaleDps) {
+            int registrationY, final float initialScale, final float scaleOnDrop,
+            final float finalScaleDps) {
         super(activity);
         mActivity = activity;
         mDragLayer = activity.getDragLayer();
@@ -226,7 +237,6 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
         measure(makeMeasureSpec(width, EXACTLY), makeMeasureSpec(height, EXACTLY));
 
         mBlurSizeOutline = getResources().getDimensionPixelSize(R.dimen.blur_size_medium_outline);
-        setElevation(getResources().getDimension(R.dimen.drag_elevation));
         setWillNotDraw(false);
     }
 
@@ -246,12 +256,15 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
      */
     @TargetApi(Build.VERSION_CODES.O)
     public void setItemInfo(final ItemInfo info) {
+        mItemType = info.itemType;
         // Load the adaptive icon on a background thread and add the view in ui thread.
         MODEL_EXECUTOR.getHandler().postAtFrontOfQueue(() -> {
+            ThemeManager themeManager = ThemeManager.INSTANCE.get(getContext());
             int w = mWidth;
             int h = mHeight;
             Pair<AdaptiveIconDrawable, Drawable> fullDrawable = Utilities.getFullDrawable(
-                    mActivity, info, w, h, true /* shouldThemeIcon */);
+                    mActivity, info, w, h,
+                    themeManager.isIconThemeEnabled());
             if (fullDrawable != null) {
                 AdaptiveIconDrawable adaptiveIcon = fullDrawable.first;
                 int blurMargin = (int) mActivity.getResources()
@@ -263,20 +276,17 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
                 // be scaled down due to icon normalization.
                 mBadge = fullDrawable.second;
                 FastBitmapDrawable.setBadgeBounds(mBadge, bounds);
-
-                try (LauncherIcons li = LauncherIcons.obtain(mActivity)) {
-                    // Since we just want the scale, avoid heavy drawing operations
-                    Utilities.scaleRectAboutCenter(bounds, li.getNormalizer().getScale(
-                            new CustomAdaptiveIconDrawable (new ColorDrawable(Color.BLACK), null),
-                            null, null, null));
-                }
+                Utilities.scaleRectAboutCenter(bounds, IconNormalizer.ICON_VISIBLE_AREA_FACTOR);
 
                 // Shrink very tiny bit so that the clip path is smaller than the original bitmap
                 // that has anti aliased edges and shadows.
                 Rect shrunkBounds = new Rect(bounds);
                 Utilities.scaleRectAboutCenter(shrunkBounds, 0.98f);
                 adaptiveIcon.setBounds(shrunkBounds);
-                final Path mask = adaptiveIcon.getIconMask();
+
+                final Path mask = (adaptiveIcon instanceof FolderAdaptiveIcon
+                        ? themeManager.getFolderShape() : themeManager.getIconShape())
+                        .getPath(shrunkBounds);
 
                 mTranslateX = new SpringFloatValue(DragView.this,
                         w * AdaptiveIconDrawable.getExtraInsetFraction());
@@ -292,6 +302,24 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
                     mBgSpringDrawable = new ColorDrawable(Color.TRANSPARENT);
                 }
                 mBgSpringDrawable.setBounds(bounds);
+                // LC: The folder's own background is a solid bitmap. With glass on for folders, use a
+                // live glass background in the folder shape instead, so the dragged folder blurs.
+                // Cover-mode folders have no plate, so they keep their empty background.
+                if (adaptiveIcon instanceof FolderAdaptiveIcon
+                        && ((FolderAdaptiveIcon) adaptiveIcon).hasPlate()) {
+                    GradientDrawable glass = BlurTokens.FolderPreviewBackground.resolve(getContext());
+                    if (glass instanceof GlassDrawable) {
+                        GlassDrawable g = (GlassDrawable) glass;
+                        // The drag view moves without redrawing; keep the compositor blur.
+                        g.setUseHomeBackdrop(false);
+                        ShapeDelegate shape = themeManager.getFolderShape();
+                        g.setBlurRegions(GlassShapeFit.regions(shape));
+                        g.setUnitShapePath(GlassShapeFit.unitPath(shape));
+                        g.setColor(LawnchairUtilsKt.resolveFolderPreviewColor(getContext()));
+                        g.setBounds(shrunkBounds);
+                        mBgSpringDrawable = g;
+                    }
+                }
                 mFgSpringDrawable = adaptiveIcon.getForeground();
                 if (mFgSpringDrawable == null) {
                     mFgSpringDrawable = new ColorDrawable(Color.TRANSPARENT);
@@ -302,6 +330,8 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
                     // TODO: Consider fade-in animation
                     // Assign the variable on the UI thread to avoid race conditions.
                     mScaledMaskPath = mask;
+                    // The glass background finds the window to blur through its callback.
+                    mBgSpringDrawable.setCallback(DragView.this);
                     // Avoid relayout as we do not care about children affecting layout
                     removeAllViewsInLayout();
 
@@ -462,7 +492,7 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
      * Animate this DragView to the given DragLayer coordinates and then remove it.
      */
     public abstract void animateTo(int toTouchX, int toTouchY, Runnable onCompleteRunnable,
-                                   int duration);
+            int duration);
 
     public void animateShift(final int shiftX, final int shiftY) {
         if (mShiftAnim.isStarted()) return;
@@ -566,7 +596,7 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
         return mContentViewParent;
     }
 
-    /** Return true if {@link mContent} is a {@link AppWidgetHostView}. */
+    /** Return true if {@link #mContent} is a {@link AppWidgetHostView}. */
     public boolean containsAppWidgetHostView() {
         return mContent instanceof AppWidgetHostView;
     }
@@ -630,7 +660,14 @@ public abstract class DragView<T extends Context & ActivityContext> extends Fram
         for (int i = dragLayer.getChildCount() - 1; i >= 0; i--) {
             View child = dragLayer.getChildAt(i);
             if (child instanceof DragView) {
-                dragLayer.removeView(child);
+                // Widgets uses a listener to remove views.
+                // When widgets are dropped from another window, we don't want to remove the
+                // dragView on resume of launcher.
+                if (Flags.enableWidgetPickerRefactor()
+                        && ((DragView<?>) child).mItemType != ITEM_TYPE_APPWIDGET
+                        && ((DragView<?>) child).mItemType != ITEM_TYPE_DEEP_SHORTCUT) {
+                    dragLayer.removeView(child);
+                }
             }
         }
     }

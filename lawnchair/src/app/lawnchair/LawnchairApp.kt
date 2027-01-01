@@ -18,6 +18,7 @@ package app.lawnchair
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
@@ -25,35 +26,42 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.provider.Settings
 import android.util.Log
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.profileinstaller.ProfileInstaller
 import app.lawnchair.backup.LawnchairBackup
 import app.lawnchair.flowerpot.Flowerpot
-import app.lawnchair.preferences.PreferenceManager
 import app.lawnchair.ui.ModalBottomSheetContent
 import app.lawnchair.ui.preferences.destinations.openAppInfo
+import app.lawnchair.util.DecorReattachGuard
 import app.lawnchair.util.restartLauncher
 import app.lawnchair.util.unsafeLazy
 import app.lawnchair.views.ComposeBottomSheet
 import com.android.launcher3.BuildConfig
 import com.android.launcher3.InvariantDeviceProfile
 import com.android.launcher3.Launcher
+import com.android.launcher3.LauncherApplication
 import com.android.launcher3.R
 import com.android.launcher3.Utilities
+import com.android.launcher3.util.Executors
 import com.android.quickstep.RecentsActivity
 import com.android.systemui.shared.system.QuickStepContract
 import java.io.File
 
-class LawnchairApp : Application() {
+class LawnchairApp : LauncherApplication() {
     private val compatible = Build.VERSION.SDK_INT in BuildConfig.QUICKSTEP_MIN_SDK..BuildConfig.QUICKSTEP_MAX_SDK
     private val isRecentsComponent: Boolean by unsafeLazy { checkRecentsComponent() }
     private val recentsEnabled: Boolean get() = compatible && isRecentsComponent
@@ -62,14 +70,65 @@ class LawnchairApp : Application() {
     val isVibrateOnIconAnimation: Boolean by unsafeLazy { getSystemUiBoolean("config_vibrateOnIconAnimation", false) }
 
     override fun onCreate() {
+        // A restored backup is moved into place before super.onCreate() starts loading the
+        // launcher's settings and databases (see LawnchairBackup.restore).
+        val isMainProcess = isMainProcess()
+        if (isMainProcess) LawnchairBackup.applyPendingRestore(this)
         super.onCreate()
         instance = this
         QuickStepContract.sRecentsDisabled = !recentsEnabled
         Flowerpot.Manager.getInstance(this)
+        registerActivityLifecycleCallbacks(activityHandler)
+        // Framework crash workaround on Android 15 and below, see DecorReattachGuard.
+        DecorReattachGuard.install(this)
+        scheduleBaselineProfileInstall()
+        if (isMainProcess) LawnchairBackup.finishPendingRestore(this)
+    }
+
+    private fun isMainProcess(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        Application.getProcessName() == packageName
+    } else {
+        // API 26–27 has no Application.getProcessName().
+        getSystemService(ActivityManager::class.java)?.runningAppProcesses
+            ?.any { it.pid == Process.myPid() && it.processName == packageName } == true
+    }
+
+    /**
+     * Writes the bundled baseline profile so ART can use it on sideloaded installs. The manifest
+     * removes androidx.startup's InitializationProvider, which also drops
+     * ProfileInstallerInitializer, so this does its job the same way: main process only, a few
+     * seconds after start, on a background thread. It is a no-op once written for this install.
+     */
+    private fun scheduleBaselineProfileInstall() {
+        if (!isMainProcess()) return
+        Executors.ORDERED_BG_EXECUTOR.handler.postDelayed(
+            {
+                try {
+                    ProfileInstaller.writeProfile(
+                        this,
+                        { it.run() },
+                        object : ProfileInstaller.DiagnosticsCallback {
+                            override fun onDiagnosticReceived(code: Int, data: Any?) = Unit
+
+                            override fun onResultReceived(code: Int, data: Any?) {
+                                when (code) {
+                                    ProfileInstaller.RESULT_ALREADY_INSTALLED -> Unit
+                                    ProfileInstaller.RESULT_INSTALL_SUCCESS -> Log.d(TAG, "Baseline profile installed")
+                                    else -> Log.w(TAG, "ProfileInstaller result $code", data as? Throwable)
+                                }
+                            }
+                        },
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "ProfileInstaller failed", e)
+                }
+            },
+            PROFILE_INSTALL_DELAY_MS,
+        )
     }
 
     fun hideClockInStatusBar() {
-        if (!isRecentsEnabled) return
+        if (!recentsEnabled) return
         try {
             val currentBlacklist = Settings.Secure.getString(contentResolver, "icon_blacklist") ?: ""
             val newBlacklist = if (currentBlacklist.contains("clock")) {
@@ -84,17 +143,13 @@ class LawnchairApp : Application() {
     }
 
     fun restoreClockInStatusBar() {
-        if (!isRecentsEnabled) return
+        if (!recentsEnabled) return
         try {
             val currentBlacklist = Settings.Secure.getString(contentResolver, "icon_blacklist") ?: ""
             val newBlacklist = currentBlacklist.split(",").filter { it != "clock" }.joinToString(",")
             Settings.Secure.putString(contentResolver, "icon_blacklist", newBlacklist)
         } catch (_: Exception) {
         }
-    }
-
-    fun onLauncherAppStateCreated() {
-        registerActivityLifecycleCallbacks(activityHandler)
     }
 
     fun restart(recreateLauncher: Boolean = true) {
@@ -105,43 +160,16 @@ class LawnchairApp : Application() {
         }
     }
 
-    fun renameRestoredDb(dbName: String) {
-        val restoredDbFile = getDatabasePath(LawnchairBackup.RESTORED_DB_FILE_NAME)
-        if (!restoredDbFile.exists()) return
-        val dbFile = getDatabasePath(dbName)
-        restoredDbFile.renameTo(dbFile)
-    }
-
-    fun migrateDbName(dbName: String) {
-        val dbFile = getDatabasePath(dbName)
-        if (dbFile.exists()) return
-        val prefs = PreferenceManager.INSTANCE.get(this)
-        val dbJournalFile = getJournalFile(dbFile)
-        val oldDbSlot = prefs.sp.getString("pref_currentDbSlot", "a")
-        val oldDbName = if (oldDbSlot == "a") "launcher.db" else "launcher.db_b"
-        val oldDbFile = getDatabasePath(oldDbName)
-        val oldDbJournalFile = getJournalFile(oldDbFile)
-        if (oldDbFile.exists()) {
-            oldDbFile.copyTo(dbFile)
-            oldDbJournalFile.copyTo(dbJournalFile)
-            oldDbFile.delete()
-            oldDbJournalFile.delete()
-        }
-    }
-
-    fun cleanUpDatabases() {
-        val idp = InvariantDeviceProfile.INSTANCE.get(this)
-        val dbName = idp.dbFile
-        val dbFile = getDatabasePath(dbName)
+    fun cleanUpDatabases(openDbName: String?) {
+        if (openDbName.isNullOrEmpty() || openDbName != InvariantDeviceProfile.INSTANCE.get(this).dbFile) return
+        val dbFile = getDatabasePath(openDbName)
         dbFile?.parentFile?.listFiles()?.forEach { file ->
             val name = file.name
-            if (name.startsWith("launcher") && !name.startsWith(dbName)) {
+            if (name.startsWith("launcher") && !name.startsWith(openDbName)) {
                 file.delete()
             }
         }
     }
-
-    private fun getJournalFile(file: File): File = File(file.parentFile, "${file.name}-journal")
 
     private fun getSystemUiBoolean(resName: String, fallback: Boolean): Boolean {
         val systemUiPackage = "com.android.systemui"
@@ -157,7 +185,11 @@ class LawnchairApp : Application() {
 
     private val activityHandler = object : ActivityLifecycleCallbacks {
         private val activities = HashSet<Activity>()
-        private var foregroundActivity: Activity? = null
+        var foregroundActivity: Activity? = null
+            private set
+
+        val launcher: LawnchairLauncher?
+            get() = activities.filterIsInstance<LawnchairLauncher>().firstOrNull()
 
         fun finishAll() {
             HashSet(activities).forEach { it.finish() }
@@ -222,6 +254,7 @@ class LawnchairApp : Application() {
 
     companion object {
         private const val TAG = "LawnchairApp"
+        private const val PROFILE_INSTALL_DELAY_MS = 5_000L
 
         @JvmStatic
         lateinit var instance: LawnchairApp
@@ -233,9 +266,14 @@ class LawnchairApp : Application() {
         @JvmStatic
         val isAtleastT: Boolean get() = instance.isAtleastT
 
+        @JvmStatic
+        val launcher: LawnchairLauncher? get() = instance.activityHandler.launcher
+
+        @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
         fun Launcher.showQuickstepWarningIfNecessary() {
             val launcher = this
-            if (!lawnchairApp.isRecentsComponent || isRecentsEnabled) return
+            val app = lawnchairApp ?: return
+            if (!app.isRecentsComponent || app.recentsEnabled) return
             ComposeBottomSheet.show(this) {
                 ModalBottomSheetContent(
                     title = { Text(text = stringResource(id = R.string.quickstep_incompatible)) },
@@ -253,12 +291,14 @@ class LawnchairApp : Application() {
                                 openAppInfo(launcher)
                                 close(true)
                             },
+                            shapes = ButtonDefaults.shapes(),
                         ) {
                             Text(text = stringResource(id = R.string.app_info_drop_target_label))
                         }
                         Spacer(modifier = Modifier.requiredWidth(8.dp))
                         Button(
                             onClick = { close(true) },
+                            shapes = ButtonDefaults.shapes(),
                         ) {
                             Text(text = stringResource(id = android.R.string.ok))
                         }
@@ -273,4 +313,4 @@ class LawnchairApp : Application() {
     }
 }
 
-val Context.lawnchairApp get() = applicationContext as LawnchairApp
+val Context.lawnchairApp: LawnchairApp? get() = applicationContext as? LawnchairApp

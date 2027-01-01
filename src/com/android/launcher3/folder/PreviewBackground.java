@@ -20,6 +20,7 @@ import static com.android.app.animation.Interpolators.ACCELERATE_DECELERATE;
 import static com.android.app.animation.Interpolators.EMPHASIZED_DECELERATE;
 import static com.android.launcher3.folder.ClippedFolderIconLayoutRule.ICON_OVERLAP_FACTOR;
 import static com.android.launcher3.icons.GraphicsUtils.setColorAlphaBound;
+import static com.android.launcher3.icons.IconNormalizer.ICON_VISIBLE_AREA_FACTOR;
 
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
@@ -38,25 +39,31 @@ import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Region;
 import android.graphics.Shader;
+import android.graphics.drawable.GradientDrawable;
 import android.util.Property;
 import android.view.View;
 import android.view.animation.Interpolator;
 
+import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
-
-import androidx.core.graphics.ColorUtils;
 
 import com.android.launcher3.CellLayout;
 import com.android.launcher3.DeviceProfile;
+import com.android.launcher3.Flags;
 import com.android.launcher3.R;
 import com.android.launcher3.celllayout.DelegatedCellDrawing;
-import com.android.launcher3.graphics.IconShape;
-import com.android.launcher3.graphics.IconShape.ShapeDelegate;
+import com.android.launcher3.graphics.PathWrapper;
+import com.android.launcher3.graphics.ShapeDelegate;
+import com.android.launcher3.graphics.ThemeManager;
+import com.android.launcher3.util.SafeCloseable;
 import com.android.launcher3.util.Themes;
 import com.android.launcher3.views.ActivityContext;
-import com.patrykmichalik.opto.core.PreferenceExtensionsKt;
+import app.lawnchair.preferences2.PreferenceCacheExtensionsKt;
 
 import app.lawnchair.preferences2.PreferenceManager2;
+import app.lawnchair.theme.blur.BlurTokens;
+import app.lawnchair.theme.blur.GlassDrawable;
+import app.lawnchair.theme.blur.GlassShapeFit;
 import app.lawnchair.theme.color.ColorOption;
 import app.lawnchair.theme.color.tokens.ColorTokens;
 import app.lawnchair.util.LawnchairUtilsKt;
@@ -85,7 +92,7 @@ public class PreviewBackground extends DelegatedCellDrawing {
     private RadialGradient mShadowShader = null;
 
     private final Matrix mShaderMatrix = new Matrix();
-    private final Path mPath = new Path();
+    private final PathWrapper mPath = new PathWrapper();
 
     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -97,6 +104,9 @@ public class PreviewBackground extends DelegatedCellDrawing {
     private int mStrokeAlpha = MAX_BG_OPACITY;
     private int mShadowAlpha = 255;
     private View mInvalidateDelegate;
+    /** LC: Glass background for the folder icon, or null when glass is off for folders. */
+    @Nullable private GlassDrawable mGlass;
+    private final Path mGlassPath = new Path();
 
     int previewSize;
     int basePreviewOffsetX;
@@ -189,26 +199,34 @@ public class PreviewBackground extends DelegatedCellDrawing {
 
         PreferenceManager2 preferenceManager2 = PreferenceManager2.INSTANCE.get(context);
 
-        // Load folder color
-        ColorOption colorOption = PreferenceExtensionsKt.firstBlocking(preferenceManager2.getFolderColor());
-        int folderColor = colorOption.getColorPreferenceEntry().getLightColor().invoke(context);
-
         TypedArray ta = context.getTheme().obtainStyledAttributes(R.styleable.FolderIconPreview);
-        mDotColor = ColorTokens.FolderDotColor.resolveColor(context);
-        mStrokeColor = ColorTokens.FolderIconBorderColor.resolveColor(context);
-        if (folderColor != 0) {
-            mBgColor = folderColor;
-        } else {
-            mBgColor = ColorTokens.FolderPreviewColor.resolveColor(context);
+        ColorOption dotColorOption = PreferenceCacheExtensionsKt.firstCached(preferenceManager2.getNotificationDotColor());
+        mDotColor = dotColorOption.getColorPreferenceEntry().getLightColor().invoke(context);
+        if (mDotColor == 0) {
+            mDotColor = Themes.getAttrColor(context, R.attr.notificationDotColor);
         }
-        mBgColor = ColorUtils.setAlphaComponent(mBgColor, LawnchairUtilsKt.getFolderPreviewAlpha(context));
+        mStrokeColor = ColorTokens.FolderIconBorderColor.resolveColor(context);
+        mBgColor = LawnchairUtilsKt.resolveFolderPreviewColor(context);
+        GradientDrawable glass = BlurTokens.FolderPreviewBackground.resolve(context);
+        // The old glass still holds blur regions and listeners on its host; drop them first.
+        if (mGlass != null) mGlass.release();
+        mGlass = glass instanceof GlassDrawable ? (GlassDrawable) glass : null;
+        updateGlassCallback();
         ta.recycle();
 
         DeviceProfile grid = activity.getDeviceProfile();
-        previewSize = grid.folderIconSizePx;
+        // Lawnchair: Find the correct icon size depending on which parent owned them
+        if (invalidateDelegate instanceof FolderIcon && ((FolderIcon) invalidateDelegate).isInAppDrawer()) {
+            int allAppsIconSize = grid.getAllAppsProfile().getIconSizePx();
+            previewSize = Math.round(allAppsIconSize * ICON_VISIBLE_AREA_FACTOR);
+            basePreviewOffsetX = (availableSpaceX - previewSize) / 2;
+            basePreviewOffsetY = topPadding + (allAppsIconSize - previewSize) / 2;
+        } else {
+            previewSize = grid.folderIconSizePx;
 
-        basePreviewOffsetX = (availableSpaceX - previewSize) / 2;
-        basePreviewOffsetY = topPadding + grid.folderIconOffsetYPx;
+            basePreviewOffsetX = (availableSpaceX - previewSize) / 2;
+            basePreviewOffsetY = topPadding + grid.folderIconOffsetYPx;
+        }
 
         // Stroke width is 1dp
         mStrokeWidth = context.getResources().getDisplayMetrics().density;
@@ -270,8 +288,22 @@ public class PreviewBackground extends DelegatedCellDrawing {
         }
     }
 
+    private void updateGlassCallback() {
+        // The glass finds the window to blur through its callback. The folder-creation preview
+        // has no invalidate delegate and is drawn by the CellLayout it is delegated to.
+        if (mGlass == null) return;
+        // While delegated, the CellLayout draws the background (FolderIcon skips it), so it is
+        // the host; the cell offset passed in drawGlassBackground is in its coordinates.
+        View host = mDrawingDelegate != null ? mDrawingDelegate : mInvalidateDelegate;
+        if (mGlass.getCallback() != host) {
+            mGlass.release();
+            mGlass.setCallback(host);
+        }
+    }
+
     void setInvalidateDelegate(View invalidateDelegate) {
         mInvalidateDelegate = invalidateDelegate;
+        updateGlassCallback();
         invalidate();
     }
 
@@ -284,6 +316,12 @@ public class PreviewBackground extends DelegatedCellDrawing {
     }
 
     public void drawBackground(Canvas canvas) {
+        if (mGlass != null) {
+            // While dragging, the glass is drawn live under the drag bitmap instead.
+            if (!mSkipGlass) drawGlassBackground(canvas);
+            drawShadow(canvas);
+            return;
+        }
         mPaint.setStyle(Paint.Style.FILL);
         mPaint.setColor(getBgColor());
 
@@ -291,8 +329,66 @@ public class PreviewBackground extends DelegatedCellDrawing {
         drawShadow(canvas);
     }
 
+    /** LC: The plain filled plate, for the folder icon behind other glass surfaces. */
+    void drawFlatBackground(Canvas canvas) {
+        mPaint.setStyle(Paint.Style.FILL);
+        mPaint.setColor(getBgColor());
+        getShape().drawShape(canvas, getOffsetX(), getOffsetY(), getScaledRadius(), mPaint);
+    }
+
+    /** LC: Set while the icon is drawn into its drag bitmap. */
+    private boolean mSkipGlass;
+
+    /** LC: Leaves the glass out of the next draws, until closed. */
+    SafeCloseable skipGlassBackground() {
+        if (mGlass == null) return () -> { };
+        mSkipGlass = true;
+        return () -> mSkipGlass = false;
+    }
+
+    /** LC: A glass background matching this icon, for the drag view. Null when glass is off. */
+    @Nullable
+    GlassDrawable createGlassDragBackground() {
+        if (mGlass == null) return null;
+        GradientDrawable d = BlurTokens.FolderPreviewBackground.resolve(mContext);
+        if (!(d instanceof GlassDrawable)) return null;
+        GlassDrawable glass = (GlassDrawable) d;
+        // The drag view moves without redrawing, so a backdrop slice would stay behind.
+        glass.setUseHomeBackdrop(false);
+        ShapeDelegate shape = getShape();
+        glass.setBlurRegions(GlassShapeFit.regions(shape));
+        glass.setUnitShapePath(GlassShapeFit.unitPath(shape));
+        glass.setColor(getBgColor());
+        return glass;
+    }
+
+    /** LC: Frosted glass folder icon, in the user's folder shape. */
+    private void drawGlassBackground(Canvas canvas) {
+        ShapeDelegate shape = getShape();
+        int x = getOffsetX();
+        int y = getOffsetY();
+        int r = getScaledRadius();
+        mGlassPath.reset();
+        shape.addToPath(mGlassPath, x, y, r);
+        mGlass.setBounds(x, y, x + 2 * r, y + 2 * r);
+        // The compositor blurs rounded rectangles only; these regions all lie inside the shape.
+        mGlass.setBlurRegions(GlassShapeFit.regions(shape));
+        mGlass.setShapePath(mGlassPath);
+        mGlass.setColor(getBgColor());
+        // A delegating CellLayout translates the canvas to the target cell before drawing.
+        if (mDrawingDelegate != null && mDelegateCellX >= 0 && mDelegateCellY >= 0) {
+            mDrawingDelegate.cellToPoint(mDelegateCellX, mDelegateCellY, mGlassOrigin);
+            mGlass.setHostOffset(mGlassOrigin[0], mGlassOrigin[1]);
+        } else {
+            mGlass.setHostOffset(0, 0);
+        }
+        mGlass.draw(canvas);
+    }
+
+    private final int[] mGlassOrigin = new int[2];
+
     private ShapeDelegate getShape() {
-        return IconShape.INSTANCE.get(mContext).getShape();
+        return ThemeManager.INSTANCE.get(mContext).getFolderShape();
     }
 
     public void drawShadow(Canvas canvas) {
@@ -316,7 +412,7 @@ public class PreviewBackground extends DelegatedCellDrawing {
 
         } else {
             saveCount = canvas.save();
-            canvas.clipPath(getClipPath(), Region.Op.DIFFERENCE);
+            canvas.clipPath(getClipPath().getPath(), Region.Op.DIFFERENCE);
         }
 
         mShaderMatrix.setScale(shadowRadius, shadowRadius);
@@ -402,9 +498,12 @@ public class PreviewBackground extends DelegatedCellDrawing {
         mScale = originalScale;
     }
 
-    public Path getClipPath() {
+    public PathWrapper getClipPath() {
         mPath.reset();
-        float radius = getScaledRadius() * ICON_OVERLAP_FACTOR;
+        float radius = getScaledRadius();
+        if (!Flags.enableLauncherIconShapes()) {
+            radius = radius * ICON_OVERLAP_FACTOR;
+        }
         // Find the difference in radius so that the clip path remains centered.
         float radiusDifference = radius - getRadius();
         float offsetX = basePreviewOffsetX - radiusDifference;
@@ -421,6 +520,7 @@ public class PreviewBackground extends DelegatedCellDrawing {
         mDrawingDelegate = delegate;
         mDelegateCellX = cellX;
         mDelegateCellY = cellY;
+        updateGlassCallback();
 
         invalidate();
     }
@@ -432,6 +532,7 @@ public class PreviewBackground extends DelegatedCellDrawing {
 
         mDrawingDelegate = null;
         isClipping = false;
+        updateGlassCallback();
         invalidate();
     }
 

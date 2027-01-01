@@ -1,20 +1,3 @@
-/*
- *     This file is part of Lawnchair Launcher.
- *
- *     Lawnchair Launcher is free software: you can redistribute it and/or modify
- *     it under the terms of the GNU General Public License as published by
- *     the Free Software Foundation, either version 3 of the License, or
- *     (at your option) any later version.
- *
- *     Lawnchair Launcher is distributed in the hope that it will be useful,
- *     but WITHOUT ANY WARRANTY; without even the implied warranty of
- *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- *     GNU General Public License for more details.
- *
- *     You should have received a copy of the GNU General Public License
- *     along with Lawnchair Launcher.  If not, see <https://www.gnu.org/licenses/>.
- */
-
 package app.lawnchair.flowerpot
 
 import android.content.Context
@@ -152,12 +135,24 @@ class Flowerpot(private val context: Context, val name: String, private val load
 
         fun categorizeApps(appList: List<AppInfo?>?): Map<String, List<AppInfo>> {
             val categorizedApps = mutableMapOf<String, MutableList<AppInfo>>()
+            val categorizedAppKeys = mutableSetOf<String>()
+            val validAppList = appList?.filterNotNull() ?: emptyList()
+
             pots.values.forEach { pot ->
-                val potCategories = pot.categorizeApps(appList)
-                potCategories.forEach { (category, apps) ->
-                    categorizedApps.getOrPut(category) { mutableListOf() }.addAll(apps)
+                pot.categorizeApps(appList).forEach { (category, apps) ->
+                    apps.forEach { app ->
+                        app.toComponentKey().toString().takeIf { it !in categorizedAppKeys }?.let { key ->
+                            categorizedApps.getOrPut(category) { mutableListOf() }.add(app)
+                            categorizedAppKeys.add(key)
+                        }
+                    }
                 }
             }
+
+            validAppList.filter { it.toComponentKey().toString() !in categorizedAppKeys }
+                .takeIf { it.isNotEmpty() }
+                ?.let { categorizedApps["Other"] = it.toMutableList() }
+
             return categorizedApps.toSortedMap()
         }
 

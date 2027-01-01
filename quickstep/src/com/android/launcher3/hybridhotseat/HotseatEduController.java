@@ -17,6 +17,7 @@ package com.android.launcher3.hybridhotseat;
 
 import static com.android.launcher3.logging.StatsLogManager.LauncherEvent.LAUNCHER_HOTSEAT_EDU_ONLY_TIP;
 
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Rect;
 import android.util.Log;
@@ -33,13 +34,15 @@ import com.android.launcher3.Utilities;
 import com.android.launcher3.Workspace;
 import com.android.launcher3.model.data.ItemInfo;
 import com.android.launcher3.model.data.WorkspaceItemInfo;
-import com.android.launcher3.util.IntArray;
 import com.android.launcher3.views.ArrowTipView;
 import com.android.launcher3.views.Snackbar;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
+
+import app.lawnchair.ui.preferences.PreferenceActivity;
+import app.lawnchair.ui.preferences.navigation.Predictions;
 
 /**
  * Controller class for managing user onboaridng flow for hybrid hotseat
@@ -57,7 +60,6 @@ public class HotseatEduController {
     private HotseatEduDialog mActiveDialog;
 
     private ArrayList<ItemInfo> mNewItems = new ArrayList<>();
-    private IntArray mNewScreens = null;
 
     HotseatEduController(Launcher launcher) {
         mLauncher = launcher;
@@ -72,7 +74,16 @@ public class HotseatEduController {
         migrateHotseatWhole();
         Snackbar.show(mLauncher, R.string.hotsaet_tip_prediction_enabled,
                 R.string.hotseat_prediction_settings, null,
-                () -> mLauncher.startActivity(getSettingsIntent()));
+                () -> mLauncher.startActivity(getLawnchairSettingsIntent(mLauncher)));
+    }
+
+    // LC-Note: Skip missing and temporary workspace screens during migration.
+    private boolean makeSpaceForHotseatMigration(int screenId, boolean commit) {
+        if (screenId < 0) {
+            return false;
+        }
+        CellLayout target = mLauncher.getWorkspace().getScreenWithId(screenId);
+        return target != null && target.makeSpaceForHotseatMigration(commit);
     }
 
     /**
@@ -87,48 +98,67 @@ public class HotseatEduController {
         int pageId = -1;
         int toRow = 0;
         for (int i = 0; i < workspace.getPageCount(); i++) {
-            CellLayout target = workspace.getScreenWithId(workspace.getScreenIdForPageIndex(i));
-            if (target.makeSpaceForHotseatMigration(true)) {
+            // LC-Note: Use the actual screen ID when moving items into the database.
+            int screenId = workspace.getScreenIdForPageIndex(i);
+            if (makeSpaceForHotseatMigration(screenId, true)) {
                 toRow = mLauncher.getDeviceProfile().inv.numRows - 1;
-                pageId = i;
+                pageId = screenId;
                 break;
             }
         }
         if (pageId == -1) {
             pageId = mLauncher.getModel().getModelDbController().getNewScreenId();
-            mNewScreens = IntArray.wrap(pageId);
         }
         boolean isPortrait = !mLauncher.getDeviceProfile().isVerticalBarLayout();
-        int hotseatItemsNum = mLauncher.getDeviceProfile().numShownHotseatIcons;
-        for (int i = 0; i < hotseatItemsNum; i++) {
-            int x = isPortrait ? i : 0;
-            int y = isPortrait ? 0 : hotseatItemsNum - i - 1;
-            View child = mHotseat.getChildAt(x, y);
-            if (child == null || child.getTag() == null) continue;
-            ItemInfo tag = (ItemInfo) child.getTag();
-            if (tag.container == LauncherSettings.Favorites.CONTAINER_HOTSEAT_PREDICTION) continue;
-            mLauncher.getModelWriter().moveItemInDatabase(tag,
-                    LauncherSettings.Favorites.CONTAINER_DESKTOP, pageId, i, toRow);
-            mNewItems.add(tag);
+        int numColumns = mLauncher.getDeviceProfile().inv.numColumns;
+        int destIndex = 0;
+        for (CellLayout page : mHotseat.getPageLayouts()) {
+            int countX = page.getCountX();
+            int countY = page.getCountY();
+            if (isPortrait) {
+                for (int y = 0; y < countY; y++) {
+                    for (int x = 0; x < countX; x++) {
+                        destIndex += migrateHotseatChild(page.getChildAt(x, y), pageId, toRow,
+                                destIndex, numColumns);
+                    }
+                }
+            } else {
+                for (int i = 0; i < countY; i++) {
+                    destIndex += migrateHotseatChild(page.getChildAt(0, countY - i - 1), pageId,
+                            toRow, destIndex, numColumns);
+                }
+            }
         }
         return pageId;
     }
 
-    void moveHotseatItems() {
-        mHotseat.removeAllViewsInLayout();
-        if (!mNewItems.isEmpty()) {
-            int lastPage = mNewItems.get(mNewItems.size() - 1).screenId;
-            ArrayList<ItemInfo> animated = new ArrayList<>();
-            ArrayList<ItemInfo> nonAnimated = new ArrayList<>();
+    /** @return 1 if the item was migrated, otherwise 0 */
+    private int migrateHotseatChild(View child, int pageId, int toRow, int destIndex,
+            int numColumns) {
+        if (child == null || child.getTag() == null) {
+            return 0;
+        }
+        ItemInfo tag = (ItemInfo) child.getTag();
+        if (tag.container == LauncherSettings.Favorites.CONTAINER_HOTSEAT_PREDICTION) {
+            return 0;
+        }
+        int destX = numColumns > 0 ? destIndex % numColumns : destIndex;
+        int destY = numColumns > 0 ? toRow - destIndex / numColumns : toRow;
+        if (destY < 0) {
+            destY = 0;
+        }
+        mLauncher.getModelWriter().moveItemInDatabase(tag,
+                LauncherSettings.Favorites.CONTAINER_DESKTOP, pageId, destX, destY);
+        mNewItems.add(tag);
+        return 1;
+    }
 
-            for (ItemInfo info : mNewItems) {
-                if (info.screenId == lastPage) {
-                    animated.add(info);
-                } else {
-                    nonAnimated.add(info);
-                }
-            }
-            mLauncher.bindAppsAdded(mNewScreens, nonAnimated, animated);
+    void moveHotseatItems() {
+        for (CellLayout page : mHotseat.getPageLayouts()) {
+            page.removeAllViewsInLayout();
+        }
+        if (!mNewItems.isEmpty()) {
+            mLauncher.bindItemsAdded(mNewItems);
         }
     }
 
@@ -137,11 +167,13 @@ public class HotseatEduController {
     }
 
     void showDimissTip() {
-        if (mHotseat.getShortcutsAndWidgets().getChildCount()
-                < mLauncher.getDeviceProfile().numShownHotseatIcons) {
+        CellLayout page = mHotseat.getCurrentPageLayout();
+        int childCount = page != null ? page.getShortcutsAndWidgets().getChildCount() : 0;
+        if (childCount < mLauncher.getDeviceProfile().numShownHotseatIcons) {
             Snackbar.show(mLauncher, R.string.hotseat_tip_gaps_filled,
                     R.string.hotseat_prediction_settings, null,
-                    () -> mLauncher.startActivity(getSettingsIntent()));
+                    // LC-Note: Start Lawnchair prediction settings instead of AOSP
+                    () -> mLauncher.startActivity(getLawnchairSettingsIntent(mLauncher)));
         } else {
             showHotseatArrowTip(true, mLauncher.getString(R.string.hotseat_tip_no_empty_slots));
         }
@@ -152,15 +184,17 @@ public class HotseatEduController {
     }
 
     void showEdu() {
-        int childCount = mHotseat.getShortcutsAndWidgets().getChildCount();
-        CellLayout cellLayout = mLauncher.getWorkspace().getScreenWithId(Workspace.FIRST_SCREEN_ID);
+        CellLayout page = mHotseat.getCurrentPageLayout();
+        int childCount = page != null ? page.getShortcutsAndWidgets().getChildCount() : 0;
         // hotseat is already empty and does not require migration. show edu tip
         boolean requiresMigration = IntStream.range(0, childCount).anyMatch(i -> {
-            View v = mHotseat.getShortcutsAndWidgets().getChildAt(i);
+            View v = page.getShortcutsAndWidgets().getChildAt(i);
             return v != null && v.getTag() != null && ((ItemInfo) v.getTag()).container
                     != LauncherSettings.Favorites.CONTAINER_HOTSEAT_PREDICTION;
         });
-        boolean canMigrateToFirstPage = cellLayout.makeSpaceForHotseatMigration(false);
+        // LC-Note: The first workspace page may be missing or have a nonzero screen ID.
+        int firstScreenId = mLauncher.getWorkspace().getScreenIdForPageIndex(0);
+        boolean canMigrateToFirstPage = makeSpaceForHotseatMigration(firstScreenId, false);
         if (requiresMigration && canMigrateToFirstPage) {
             showDialog();
         } else {
@@ -182,14 +216,19 @@ public class HotseatEduController {
      * @return whether suitable child was found and tip was shown
      */
     private boolean showHotseatArrowTip(boolean usePinned, String message) {
-        int childCount = mHotseat.getShortcutsAndWidgets().getChildCount();
+        CellLayout page = mHotseat.getCurrentPageLayout();
+        if (page == null) {
+            Log.e(TAG, "Unable to find suitable view for ArrowTip");
+            return false;
+        }
+        int childCount = page.getShortcutsAndWidgets().getChildCount();
         boolean isPortrait = !mLauncher.getDeviceProfile().isVerticalBarLayout();
 
         BubbleTextView tipTargetView = null;
         for (int i = childCount - 1; i > -1; i--) {
             int x = isPortrait ? i : 0;
             int y = isPortrait ? 0 : i;
-            View v = mHotseat.getShortcutsAndWidgets().getChildAt(x, y);
+            View v = page.getShortcutsAndWidgets().getChildAt(x, y);
             if (v instanceof BubbleTextView && v.getTag() instanceof WorkspaceItemInfo) {
                 ItemInfo info = (ItemInfo) v.getTag();
                 boolean isPinned = info.container == LauncherSettings.Favorites.CONTAINER_HOTSEAT;
@@ -218,6 +257,12 @@ public class HotseatEduController {
         mActiveDialog = HotseatEduDialog.getDialog(mLauncher);
         mActiveDialog.setHotseatEduController(this);
         mActiveDialog.show(mPredictedApps);
+    }
+
+    // LC-Note: Start Lawnchair prediction settings instead of AOSP
+    public static Intent getLawnchairSettingsIntent(Context context) {
+        return PreferenceActivity.createIntent(context, Predictions.INSTANCE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 
     static Intent getSettingsIntent() {

@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.icu.text.DateFormat
+import android.icu.text.DateFormatSymbols
 import android.icu.text.DisplayContext
+import android.icu.text.SimpleDateFormat
 import android.os.SystemClock
 import android.text.format.DateFormat.is24HourFormat
 import android.util.AttributeSet
@@ -15,16 +17,27 @@ import app.lawnchair.util.broadcastReceiverFlow
 import app.lawnchair.util.repeatOnAttached
 import app.lawnchair.util.subscribeBlocking
 import com.android.launcher3.R
-import com.patrykmichalik.opto.core.firstBlocking
 import java.util.Locale
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
-import saman.zamani.persiandate.PersianDate
-import saman.zamani.persiandate.PersianDateFormat
 
 typealias FormatterFunction = (Long) -> String
+
+// Thursday and Sunday omit the ZWNJ character in ICU,
+// and AM/PM includes a trailing period.
+// Override for better rendering.
+private val PERSIAN_WEEKDAYS = arrayOf(
+    "",
+    "یک\u200Cشنبه",
+    "دوشنبه",
+    "سه\u200Cشنبه",
+    "چهارشنبه",
+    "پنج\u200Cشنبه",
+    "جمعه",
+    "شنبه",
+)
+private val PERSIAN_AM_PM = arrayOf("ق.ظ", "ب.ظ")
 
 class IcuDateTextView @JvmOverloads constructor(
     context: Context,
@@ -39,13 +52,7 @@ class IcuDateTextView @JvmOverloads constructor(
 
     init {
         repeatOnAttached {
-            val calendarSelectionEnabled = prefs.enableSmartspaceCalendarSelection.firstBlocking()
-            val calendarFlow =
-                if (calendarSelectionEnabled) {
-                    prefs.smartspaceCalendar.get()
-                } else {
-                    flowOf(prefs.smartspaceCalendar.defaultValue)
-                }
+            val calendarFlow = prefs.smartspaceCalendar.get()
             val optionsFlow = DateTimeOptions.fromPrefs(prefs)
             combine(calendarFlow, optionsFlow) { calendar, options -> calendar to options }
                 .subscribeBlocking(this) {
@@ -95,10 +102,37 @@ class IcuDateTextView @JvmOverloads constructor(
         }
         val formatter = when (calendar) {
             SmartspaceCalendar.Persian -> createPersianFormatter()
+            SmartspaceCalendar.Lunar -> createLunarFormatter()
             else -> createGregorianFormatter()
         }
         formatterFunction = formatter
         return formatter
+    }
+
+    private fun createLunarFormatter(): FormatterFunction {
+        var format: String
+        if (dateTimeOptions.showTime) {
+            format = context.getString(
+                when {
+                    dateTimeOptions.timeFormat is SmartspaceTimeFormat.TwelveHourFormat -> R.string.smartspace_icu_date_pattern_gregorian_time_12h
+                    dateTimeOptions.timeFormat is SmartspaceTimeFormat.TwentyFourHourFormat -> R.string.smartspace_icu_date_pattern_gregorian_time
+                    is24HourFormat(context) -> R.string.smartspace_icu_date_pattern_gregorian_time
+                    else -> R.string.smartspace_icu_date_pattern_gregorian_time_12h
+                },
+            )
+            if (dateTimeOptions.showDate) format += context.getString(R.string.smartspace_icu_date_pattern_gregorian_date)
+        } else {
+            format = context.getString(R.string.smartspace_icu_date_pattern_gregorian_wday_month_day_no_year)
+        }
+
+        val chineseLocale = Locale.Builder()
+            .setLocale(Locale.CHINESE)
+            .setUnicodeLocaleKeyword("ca", "chinese")
+            .build()
+
+        val formatter = DateFormat.getInstanceForSkeleton(format, chineseLocale)
+        formatter.setContext(DisplayContext.CAPITALIZATION_FOR_STANDALONE)
+        return { formatter.format(it) }
     }
 
     private fun createPersianFormatter(): FormatterFunction {
@@ -116,8 +150,18 @@ class IcuDateTextView @JvmOverloads constructor(
         } else {
             format = context.getString(R.string.smartspace_icu_date_pattern_persian_wday_month_day_no_year)
         }
-        val formatter = PersianDateFormat(format, PersianDateFormat.PersianDateNumberCharacter.FARSI)
-        return { formatter.format(PersianDate(it)) }
+        val persianLocale = Locale.Builder()
+            .setLanguage("fa") // Mimic old Solar Hijri behaviour using Farsi script
+            .setExtension('u', "ca-persian")
+            .build()
+
+        val symbols = DateFormatSymbols.getInstance(persianLocale)
+        symbols.setWeekdays(PERSIAN_WEEKDAYS, DateFormatSymbols.FORMAT, DateFormatSymbols.WIDE)
+        symbols.setWeekdays(PERSIAN_WEEKDAYS, DateFormatSymbols.FORMAT, DateFormatSymbols.ABBREVIATED)
+        symbols.amPmStrings = PERSIAN_AM_PM
+        val formatter = SimpleDateFormat(format, persianLocale)
+        formatter.dateFormatSymbols = symbols
+        return { formatter.format(it) }
     }
 
     private fun createGregorianFormatter(): FormatterFunction {
